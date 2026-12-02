@@ -1,0 +1,1 @@
+"""Meal use cases."""

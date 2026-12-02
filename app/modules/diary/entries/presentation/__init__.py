@@ -1,0 +1,1 @@
+"""Diary entry HTTP presentation."""

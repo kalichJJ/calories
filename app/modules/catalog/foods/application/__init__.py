@@ -1,0 +1,1 @@
+"""Food catalog use cases."""

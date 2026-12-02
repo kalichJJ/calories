@@ -1,0 +1,1 @@
+"""Diary entry use cases."""
