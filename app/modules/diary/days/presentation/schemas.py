@@ -16,6 +16,7 @@ class DiaryEntryResponse(BaseModel):
     id: UUID
     food_id: UUID | None = None
     recipe_id: UUID | None = None
+    name: str
     quantity_grams: Decimal
     nutrition: NutritionResponse
 

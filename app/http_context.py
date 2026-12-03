@@ -65,17 +65,19 @@ def set_refresh(response: Response, token: str) -> None:
 def owner_query(model, user: User, object_id: UUID):
     return select(model).where(model.id == object_id, model.user_id == user.id)
 
-
+# Приведение нутриентных значений к формату с двумя знаками после запятой
 def nutrition_payload(values: dict[str, Decimal]) -> dict:
     return {key: value.quantize(Decimal("0.01")) for key, value in values.items()}
 
-
+# Расчет суммарной нутриентной ценности рецепта на основе ингредиентов и их количества
 async def recipe_nutrition(session: AsyncSession, recipe: Recipe) -> dict:
     rows = (await session.execute(
         select(RecipeIngredient, Food).join(Food, Food.id == RecipeIngredient.food_id)
         .where(RecipeIngredient.recipe_id == recipe.id)
     )).all()
+
     totals = {key: Decimal(0) for key in ("calories", "proteins", "fats", "carbs")}
+
     for ingredient, food in rows:
         for key in totals:
             totals[key] += getattr(food, f"{key}_per_100g") * ingredient.quantity_grams / Decimal(100)
@@ -87,46 +89,77 @@ async def recipe_nutrition(session: AsyncSession, recipe: Recipe) -> dict:
         },
     }
 
+# Получение имени источника записи (еда или рецепт) по идентификатору записи
+async def entry_source_name(session: AsyncSession, entry: DiaryEntry) -> str:
+    model = Food if entry.food_id is not None else Recipe
+    source_id = entry.food_id if entry.food_id is not None else entry.recipe_id
 
+    name = await session.scalar(select(model.name).where(model.id == source_id))
+
+    if name is None:
+        raise HTTPException(404, "Entry source was not found")
+    return name
+
+# Получение данных дневника за день с расчетом суммарной нутриентной ценности и оставшихся целей
 async def day_payload(session: AsyncSession, day: DiaryDay, user: User) -> dict:
     meals = (await session.scalars(
         select(Meal).where(Meal.diary_day_id == day.id).order_by(Meal.sort_order, Meal.created_at)
     )).all()
+
     meal_results = []
     day_total = {key: Decimal(0) for key in ("calories", "proteins", "fats", "carbs")}
+    
     for meal in meals:
-        entries = (await session.scalars(select(DiaryEntry).where(DiaryEntry.meal_id == meal.id))).all()
+        entries = (await session.execute(
+            select(DiaryEntry, Food.name, Recipe.name)
+            .outerjoin(Food, Food.id == DiaryEntry.food_id)
+            .outerjoin(Recipe, Recipe.id == DiaryEntry.recipe_id)
+            .where(DiaryEntry.meal_id == meal.id)
+        )).all()
+
         total = {key: Decimal(0) for key in day_total}
+
         entry_results = []
-        for entry in entries:
+
+        for entry, food_name, recipe_name in entries:
             value = {key: getattr(entry, f"{key}_per_100g_snapshot") * entry.quantity_grams / Decimal(100)
                      for key in total}
+            
             total = {key: total[key] + value[key] for key in total}
+
             entry_results.append({"id": entry.id, "food_id": entry.food_id, "recipe_id": entry.recipe_id,
+                                  "name": food_name or recipe_name,
                                   "quantity_grams": entry.quantity_grams, "nutrition": nutrition_payload(value)})
+            
         day_total = {key: day_total[key] + total[key] for key in total}
+
         meal_results.append({"id": meal.id, "name": meal.name, "description": meal.description,
                              "icon": meal.icon, "color": meal.color, "sort_order": meal.sort_order,
                              "entries": entry_results, "nutrition": nutrition_payload(total)})
+        
     goals = {"calories": user.daily_calories_goal, "proteins": user.daily_proteins_goal,
              "fats": user.daily_fats_goal, "carbs": user.daily_carbs_goal}
+    
     remaining = {key: (goals[key] - day_total[key] if goals[key] is not None else None)
                  for key in day_total}
+    
     return {"id": day.id, "date": day.date, "meals": meal_results,
             "nutrition": nutrition_payload(day_total), "goals": goals, "remaining": remaining}
 
-
+# Проверка принадлежности пользователю записи о приеме пищи
 async def owned_meal(session: AsyncSession, meal_id: UUID, user: User) -> Meal:
     meal = await session.scalar(select(Meal).join(DiaryDay).where(
         Meal.id == meal_id, DiaryDay.user_id == user.id))
+    
     if not meal:
         raise HTTPException(404, "Meal was not found")
     return meal
 
-
+# Проверка принадлежности пользователю записи дневника
 async def owned_entry(session: AsyncSession, entry_id: UUID, user: User) -> DiaryEntry:
     entry = await session.scalar(select(DiaryEntry).join(Meal).join(DiaryDay).where(
         DiaryEntry.id == entry_id, DiaryDay.user_id == user.id))
+        
     if not entry:
         raise HTTPException(404, "Diary entry was not found")
     return entry
